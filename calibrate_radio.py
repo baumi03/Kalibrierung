@@ -10,6 +10,9 @@ from calibration import digest, load_yaml, select, session_inputs, write_yaml
 
 
 WIDTH, HEIGHT = 256, 192
+CENTER_ROI = (118, 86, 20, 20)
+CORNER_ORIGINS = ((26, 19), (210, 19), (26, 153), (210, 153))
+FLAT_FIELD_LIMIT_C = 0.5
 
 
 def sequence(root, name):
@@ -45,6 +48,13 @@ def roi(spec):
 def means(frames, indices, window):
     ys, xs = window
     return np.array([frames[index, ys, xs].mean(dtype=np.float64) / 64 - 273.15 for index in indices])
+
+
+def flat_field_delta(frames, indices):
+    """Largest absolute difference between the centre ROI and the four 20×20 px corner ROIs (°C)."""
+    center_mean = means(frames, indices, roi(CENTER_ROI)).mean()
+    return float(max(abs(center_mean - means(frames, indices, roi((*corner, 20, 20))).mean())
+                     for corner in CORNER_ORIGINS))
 
 
 def warmup(times, values):
@@ -96,15 +106,11 @@ def verify(root, spec, apply_offset):
     good, valid, *reference_frames = runs
     if len(good) < 6000:
         raise ValueError("Warmup needs at least 6000 non-FFC samples")
-    center = roi((118, 86, 20, 20))
-    settled_at, drift = warmup(times[good], means(frames, good, center))
+    settled_at, drift = warmup(times[good], means(frames, good, roi(CENTER_ROI)))
     valid = valid[:30]
     if len(valid) != 30:
         raise ValueError("Flat field requires 30 valid frames after warmup")
-    center_mean = means(frames, valid, center).mean()
-    corners = [(26, 19), (210, 19), (26, 153), (210, 153)]
-    flat_delta = float(max(abs(center_mean - means(frames, valid, roi((*corner, 20, 20))).mean())
-                           for corner in corners))
+    flat_delta = flat_field_delta(frames, valid)
     measured = []
     for item, valid in zip(references, reference_frames):
         if len(valid) < 30:
@@ -115,7 +121,7 @@ def verify(root, spec, apply_offset):
             "warmup_minutes": float((settled_at - times[0]) / 60e9),
             "warmup_drift_c_per_5min": drift, "flat_field_max_delta_c": flat_delta,
             "scalar_offset_b_celsius": offset, "lab_max_error_celsius": residual,
-            "references_celsius": expected, "measured_celsius": measured}, passed and flat_delta < 0.5
+            "references_celsius": expected, "measured_celsius": measured}, passed and flat_delta < FLAT_FIELD_LIMIT_C
 
 
 def main():
