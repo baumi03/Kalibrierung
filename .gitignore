@@ -1,0 +1,6 @@
+/raw/
+/results/
+/.venv/
+/.wheelhouse/
+__pycache__/
+*.pyc

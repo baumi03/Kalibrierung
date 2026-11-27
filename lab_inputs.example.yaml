@@ -1,0 +1,35 @@
+schema_version: 1
+rig_version: HALO_V5.2
+sync_evidence: stage0.json
+lens_model: ""
+image_rotation_degrees: 180
+optical_left_cad_key: right_camera_xyz_mm
+stage0:
+  focus_verified: false
+  chirality_verified: false
+  p2_pro_seated: false
+  high_gain_verified: false
+  evidence_note: ""
+chessboard:
+  pattern: [9, 6]
+  spacing_mm: 25
+thermal_grid:
+  pattern: [4, 11]
+  spacing_mm: 18
+geometry:
+  stereo_train: []
+  stereo_holdout: []
+  thermal_train: []
+  thermal_holdout: []
+  imu: []
+  overlay: []
+  laser:
+    - {pose: poses/laser-near, distance_m: 2.75}
+    - {pose: poses/laser-far, distance_m: 5.00}
+radiometry:
+  sequence: thermal/radio
+  warmup_s: [0, 900]
+  flatfield_s: [915, 945]
+  references:
+    - {window_s: [975, 1005], temperature_c: 15, roi: [118, 86, 20, 20]}
+    - {window_s: [1035, 1065], temperature_c: 35, roi: [118, 86, 20, 20]}
