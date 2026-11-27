@@ -74,6 +74,13 @@ def read_pose(root, name, profile, pattern, sensors):
 
 
 def intrinsics(object_points, observations, size, model):
+    if model == "kannala_brandt":
+        objects = [points.reshape(-1, 1, 3).astype(np.float64) for points in object_points]
+        pixels = [points.astype(np.float64) for points in observations]
+        error, matrix, coefficients, _, _ = cv2.fisheye.calibrate(
+            objects, pixels, size, None, None,
+            flags=cv2.fisheye.CALIB_RECOMPUTE_EXTRINSIC | cv2.fisheye.CALIB_FIX_SKEW)
+        return float(error), matrix, coefficients.reshape(-1)
     flags = cv2.CALIB_RATIONAL_MODEL if model == "rational_model" else 0
     error, matrix, coefficients, _, _ = cv2.calibrateCamera(
         object_points, observations, size, None, None, flags=flags)
@@ -81,16 +88,40 @@ def intrinsics(object_points, observations, size, model):
     return float(error), matrix, coefficients.reshape(-1)[:coefficient_count]
 
 
+def undistort(points, camera, rotation=None, projection=None):
+    _, matrix, coefficients = camera
+    undistorter = cv2.fisheye.undistortPoints if len(coefficients) == 4 else cv2.undistortPoints
+    return undistorter(points, matrix, coefficients, R=rotation, P=projection)
+
+
 def fixed_extrinsics(model_points, left, right, left_intrinsics, right_intrinsics, size):
     _, kl, dl = left_intrinsics
     _, kr, dr = right_intrinsics
+    if len(dl) == len(dr) == 4:
+        objects = [points.reshape(-1, 1, 3).astype(np.float64) for points in model_points]
+        left_pixels = [points.astype(np.float64) for points in left]
+        right_pixels = [points.astype(np.float64) for points in right]
+        result = cv2.fisheye.stereoCalibrate(objects, left_pixels, right_pixels, kl, dl, kr, dr, size,
+                                             flags=cv2.fisheye.CALIB_FIX_INTRINSIC)
+        return float(result[0]), result[5], result[6].reshape(3)
+    if len(dl) == 4 or len(dr) == 4:
+        # Fuse the two models in the common undistorted ray plane. For cross-modal
+        # QA we measure error in held-out thermal pixels, independently of this fit.
+        left = [undistort(points, left_intrinsics).astype(np.float32) for points in left]
+        right = [undistort(points, right_intrinsics).astype(np.float32) for points in right]
+        kl = kr = np.eye(3)
+        dl = dr = np.zeros(5)
     error, _, _, _, _, rotation, translation, _, _ = cv2.stereoCalibrate(
         model_points, left, right, kl, dl, kr, dr, size, flags=cv2.CALIB_FIX_INTRINSIC)
     return float(error), rotation, translation.reshape(3)
 
 
 def estimate_pose(model, pixels, intrinsics_data):
-    ok, rvec, tvec = cv2.solvePnP(model, pixels, *intrinsics_data[1:])
+    _, matrix, coefficients = intrinsics_data
+    if len(coefficients) == 4:
+        pixels = undistort(pixels, intrinsics_data)
+        matrix, coefficients = np.eye(3), None
+    ok, rvec, tvec = cv2.solvePnP(model, pixels, matrix, coefficients)
     if not ok:
         raise ValueError("Target pose solve failed")
     return cv2.Rodrigues(rvec)[0], tvec.reshape(3)
@@ -193,10 +224,14 @@ def calibrate(root, data, evidence, cad, model, overlay_directory):
     right = intrinsics([board] * len(stereo), [x["right"] for x in stereo], size, model)
     error, r_lr, t_lr = fixed_extrinsics([board] * len(stereo), [x["left"] for x in stereo],
                                         [x["right"] for x in stereo], left, right, size)
-    rl, rr, pl, pr, _, _, _ = cv2.stereoRectify(*left[1:], *right[1:], size, r_lr, t_lr, alpha=0)
+    if model == "kannala_brandt":
+        rl, rr, pl, pr, _ = cv2.fisheye.stereoRectify(
+            *left[1:], *right[1:], size, r_lr, t_lr, cv2.fisheye.CALIB_ZERO_DISPARITY)
+    else:
+        rl, rr, pl, pr, _, _, _ = cv2.stereoRectify(*left[1:], *right[1:], size, r_lr, t_lr, alpha=0)
 
     def rectify(points):
-        return [cv2.undistortPoints(points[sensor], *camera[1:], R=rectification, P=projection)
+        return [undistort(points[sensor], camera, rectification, projection)
                 for sensor, camera, rectification, projection in
                 (("left", left, rl, pl), ("right", right, rr, pr))]
 
@@ -293,7 +328,8 @@ def main():
     parser.add_argument("--session-dir", type=Path, required=True)
     parser.add_argument("--cad-params", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--distortion-model", choices=("plumb_bob", "rational_model"), default="plumb_bob")
+    parser.add_argument("--distortion-model", choices=("plumb_bob", "rational_model", "kannala_brandt"),
+                        default="plumb_bob")
     args = parser.parse_args()
     output = {"schema_version": 1, "rig_version": "HALO_V5.2", "qa_status": "FAIL",
               "qa_status_geom": "FAIL", "qa_status_radio": "PENDING"}

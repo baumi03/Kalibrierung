@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from calibrate_geom import fixed_extrinsics, imu_alignment, intrinsics, target_model
+from calibrate_geom import estimate_pose, fixed_extrinsics, imu_alignment, intrinsics, target_model, undistort
 from calibrate_radio import offset_for, usable_frames, warmup
 from calibration import load_yaml, write_yaml
 from install_calibration import validate
@@ -67,6 +67,34 @@ class CalibrationTests(unittest.TestCase):
         np.testing.assert_allclose(matrix, expected.as_matrix(), atol=1e-8)
         with self.assertRaises(ValueError):
             imu_alignment(np.tile(imu[0], (6, 1)), np.tile(imu[0], (6, 1)))
+
+    def test_fisheye_rgb_and_pinhole_thermal(self):
+        rng = np.random.default_rng(41)
+        size = (1920, 1080)
+        _, model = target_model({"pattern": [9, 6], "spacing_mm": 30}, False)
+        k_rgb = np.array([[750., 0, 950], [0, 747, 545], [0, 0, 1]])
+        k_thermal = np.array([[220., 0, 128], [0, 218, 97], [0, 0, 1]])
+        d_rgb = np.array([0.1, -0.02, 0.003, 0.001])
+        d_thermal = np.zeros(5)
+        relative = np.array([-0.09, 0, 0])
+        left, right, thermal = [], [], []
+        for _ in range(18):
+            rotation = rng.uniform(-0.3, 0.3, size=3)
+            translation = np.array([*rng.uniform(-0.35, 0.35, size=2), rng.uniform(0.6, 1.4)])
+            object_points = model.reshape(-1, 1, 3)
+            left.append(cv2.fisheye.projectPoints(object_points, rotation, translation, k_rgb, d_rgb)[0])
+            right.append(cv2.fisheye.projectPoints(object_points, rotation, translation + relative, k_rgb, d_rgb)[0])
+            thermal.append(cv2.projectPoints(model, rotation, translation + relative, k_thermal, d_thermal)[0])
+        objects = [model] * len(left)
+        rgb = intrinsics(objects, left, size, "kannala_brandt")
+        self.assertLess(rgb[0], 0.01)
+        for images, camera in ((right, (0, k_rgb, d_rgb)), (thermal, (0, k_thermal, d_thermal))):
+            error, rotation, translation = fixed_extrinsics(objects, left, images, rgb, camera, size)
+            self.assertLess(error, 0.01)
+            np.testing.assert_allclose(rotation, np.eye(3), atol=0.001)
+            np.testing.assert_allclose(translation, relative, atol=0.0001)
+        self.assertEqual(undistort(left[0], rgb).shape, left[0].shape)
+        self.assertGreater(estimate_pose(model, left[0], rgb)[1][2], 0)
 
     def test_radiometry_duplicate_window_and_offset(self):
         frames = np.array([4, 5, 8, 8, 8, 9, 10, 11, 12, 13])[:, None, None]
